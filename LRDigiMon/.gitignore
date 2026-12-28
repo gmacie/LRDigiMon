@@ -1,0 +1,23 @@
+# Personal: your settings and a copy of your log
+lrdigimon_settings.json*
+lrdigimon_log.json*
+need_alert_*.json
+
+# Logs and decodes
+*.adi
+*.adif
+*.mdb
+*.sqlite
+*.SQLite
+*.isd
+*.ism
+*ALL.TXT
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Country files are downloaded, not part of this project
+cty.dat
+cty.xml
