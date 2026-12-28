@@ -85,7 +85,7 @@ class Logs(unittest.TestCase):
                  "$null=$q.ExecuteNonQuery()"]
         for call, band, mode, date, dxcc, grid, lotw, card in QSOS:
             row = (call, band.rstrip("m"), mode, f"{date[:4]}/{date[4:6]}/{date[6:]}",
-                   dxcc, grid, "NY"[lotw or card], "L" * lotw + "C" * card)
+                   dxcc, grid, "NY"[card], "L" * lotw + "C" * card)
             values = ", ".join("NULL" if v == "" else f"''{v}''" for v in row)
             lines += [f"$q.CommandText='INSERT INTO tblContacts "
                       f"({', '.join(engine.N3FJP.FIELDS)}) VALUES ({values})'",
