@@ -1,5 +1,5 @@
 """Each logger's format gives the same answers. Run: python -m unittest discover -s tests"""
-import json, os, sqlite3, subprocess, sys, tempfile, unittest
+import json, os, socket, sqlite3, struct, subprocess, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import lrdigimon_engine as engine
@@ -117,6 +117,60 @@ class Decodes(unittest.TestCase):
             tail = engine.Tail(d, back=1 << 20)
             self.assertEqual([(r[1], r[2], r[5]) for r in tail.read()],
                              [("160m", -10, "CQ TN8GD JI75"), ("20m", -12, "CQ OY9JD IP62")])
+
+
+@unittest.skipUnless(os.name == "nt", "needs Windows speech")
+class Speech(unittest.TestCase):
+    def test_voices(self):
+        names = engine.Voice.names()
+        print("Voices:", names)
+        self.assertTrue(names)
+
+
+class Coloring(unittest.TestCase):
+    def setUp(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(self.sock.close)
+        self.sock.bind(("0.0.0.0", 0))
+        self.sock.settimeout(2)
+
+    def read(self):
+        """Decode one message the way WSJT-X does."""
+        d, pos = self.sock.recv(2048), 0
+
+        def take(fmt):
+            nonlocal pos
+            v = struct.unpack_from(">" + fmt, d, pos)
+            pos += struct.calcsize(">" + fmt)
+            return v
+
+        def text():
+            return take(f"{take('I')[0]}s")[0].decode()
+        self.assertEqual(take("III"), (0xadbccbda, 2, 13))
+        out = text(), text(), take("b5H"), take("b5H"), take("?")[0]
+        self.assertEqual(pos, len(d))
+        return out
+
+    def test_messages(self):
+        p = engine.Painter({"BAND": "#5fd38a"})
+        self.addCleanup(p.sock.close)
+        p.ports, p.next_look = {("127.0.0.1", self.sock.getsockname()[1])}, float("inf")
+        p.show({"EK/RX3DPK": "BAND"})
+        who, call, back, front, last = self.read()
+        self.assertEqual((who, call, last), ("LRDigiMon", "EK/RX3DPK", False))
+        self.assertEqual(back, (1, 0xffff, 0x5f5f, 0xd3d3, 0x8a8a, 0))
+        self.assertEqual(front, (1, 0xffff, 0, 0, 0, 0))
+        p.show({"EK/RX3DPK": "BAND"})           # unchanged: nothing sent
+        p.show({})                              # no longer needed: color removed
+        who, call, back, front, last = self.read()
+        self.assertEqual((call, back[0], front[0]), ("EK/RX3DPK", 0, 0))
+
+    @unittest.skipUnless(os.name == "nt", "asks Windows")
+    def test_finds_port(self):
+        exe = os.path.basename(os.path.realpath(sys.executable)).lower()
+        found = engine.udp_ports((exe, "python"))
+        self.assertIn(("127.0.0.1", self.sock.getsockname()[1]), found)
+        self.assertEqual(engine.udp_ports(("no-such-program",)), set())
 
 
 if __name__ == "__main__":

@@ -3,8 +3,8 @@ r"""
 lrdigimon_engine.py - FT8/FT4 "needed" alerts from your log + JTDX / WSJT-X
 
 Watches the ALL.TXT decode log and speaks up when a station you still need is
-decoded. Read-only: it never writes to your logger's, JTDX's or WSJT-X's files,
-sends nothing over the network, and doesn't use a UDP port.
+decoded. Read-only: it never writes to your logger's, JTDX's or WSJT-X's files.
+The window version can also color needed calls in WSJT-X, on this PC only.
 
 Logs: Logger32, Log4OM 2 (SQLite), N3FJP (ACLog), or any ADIF file.
 
@@ -18,11 +18,11 @@ Logs: Logger32, Log4OM 2 (SQLite), N3FJP (ACLog), or any ADIF file.
 For the window version run lrdigimon.pyw, which uses this file.
 Needs Python 3.9+ on Windows. No extra packages.
 """
-import argparse, datetime as dt, glob, json, os, pathlib, re
-import shutil, sqlite3, struct, subprocess, sys, tempfile, time
+import argparse, ctypes, datetime as dt, glob, json, os, pathlib, re
+import shutil, socket, sqlite3, struct, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-__version__ = "0.1.1"
+__version__ = "0.2.1"
 
 # The app's own folder, where its settings and log copy live. In the packaged
 # .exe, __file__ is a temporary folder, so use the .exe's location instead.
@@ -70,12 +70,13 @@ GRID = re.compile(r"^(?!RR73)[A-R]{2}\d\d$")
 
 
 def decoders():
-    """{name: data folder}. WSJT-X Improved shares WSJT-X's folder; a copy started
-    with --rig-name has its own, such as "WSJT-X - FT991"."""
+    """{name: data folder}. WSJT-X Improved shares WSJT-X's folder, but WS, its new
+    name, has its own. So does a copy started with --rig-name: "WSJT-X - FT991"."""
     found = {"JTDX": os.path.join(LOCAL, "JTDX"),
              "WSJT-X": os.path.join(LOCAL, "WSJT-X"),
-             "WSJT-X Improved": os.path.join(LOCAL, "WSJT-X")}
-    for kind in ("JTDX", "WSJT-X"):
+             "WSJT-X Improved": os.path.join(LOCAL, "WSJT-X"),
+             "WS": os.path.join(LOCAL, "WS")}
+    for kind in ("JTDX", "WSJT-X", "WS"):
         for path in sorted(glob.glob(os.path.join(glob.escape(LOCAL), kind + " - *"))):
             if os.path.isdir(path):
                 found[os.path.basename(path)] = path
@@ -785,16 +786,37 @@ class Voice:
     """Windows' built-in speech, kept running so alerts don't lag."""
     SCRIPT = ("Add-Type -AssemblyName System.Speech;"
               "$ErrorActionPreference='Stop';$v=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+              # an unknown or removed voice falls back to the Windows default
+              "if($env:LRDIGIMON_VOICE){try{$v.SelectVoice($env:LRDIGIMON_VOICE)}catch{}};"
               "while($null -ne ($t=[Console]::In.ReadLine())){$v.Speak($t)}")
 
-    def __init__(self):
+    LIST = ("$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;"
+            "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);"
+            "(New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices()"
+            "|Where-Object{$_.Enabled}|ForEach-Object{$_.VoiceInfo.Name}")
+
+    @classmethod
+    def names(cls):
+        """The voices installed in Windows. Takes a second or so."""
+        try:
+            done = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", cls.LIST],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            return []
+        text = done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
+        return [n.strip() for n in text.splitlines() if n.strip()]
+
+    def __init__(self, name=""):
         self.p = None
         if os.name == "nt":
             try:
                 self.p = subprocess.Popen(
                     ["powershell", "-NoProfile", "-Command", self.SCRIPT],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, text=True,
+                    stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                    env=dict(os.environ, LRDIGIMON_VOICE=name),
                     creationflags=subprocess.CREATE_NO_WINDOW)
             except OSError:
                 pass
@@ -875,6 +897,119 @@ class Watcher:
             self.alerts += 1
             out["alert"] = True
         return out
+
+
+# ------------------------------------------- coloring calls in WSJT-X and friends
+class Painter:
+    """Colors callsigns in WSJT-X's Band Activity with its HighlightCallsign message.
+
+    The message goes straight to the port the program itself opened, which Windows
+    can tell us. So nothing has to be shared or changed on the usual port 2237, where
+    a logger may already be listening. The program must have "Accept UDP requests"
+    on. Versions of JTDX without this feature ignore the message.
+    """
+    PROGRAMS = ("wsjtx", "jtdx", "ws.")         # how the .exe names begin
+    MAGIC, SCHEMA, HIGHLIGHT = 0xadbccbda, 2, 13
+    LOOK_SEC = 5
+
+    def __init__(self, colors):
+        self.colors = colors                    # {category: "#rrggbb"}
+        self.sent, self.ports, self.next_look = {}, set(), 0
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    @staticmethod
+    def _text(s):
+        data = s.encode("utf-8")
+        return struct.pack(">I", len(data)) + data
+
+    @staticmethod
+    def _color(rgb):
+        """A Qt QColor; None is the invalid color, which removes highlighting."""
+        if not rgb:
+            return struct.pack(">b5H", 0, 0xffff, 0, 0, 0, 0)
+        r, g, b = (int(rgb[i:i + 2], 16) * 0x101 for i in (1, 3, 5))
+        return struct.pack(">b5H", 1, 0xffff, r, g, b, 0)
+
+    @classmethod
+    def message(cls, call, back):
+        return (struct.pack(">III", cls.MAGIC, cls.SCHEMA, cls.HIGHLIGHT)
+                + cls._text("LRDigiMon") + cls._text(call) + cls._color(back)
+                + cls._color("#000000" if back else None) + b"\0")
+
+    def _send(self, call, back):
+        for address in self.ports:
+            try:
+                self.sock.sendto(self.message(call, back), address)
+            except OSError:
+                pass                            # it has just closed
+
+    def show(self, needed):
+        """Make exactly these calls colored: {call: category}."""
+        if time.monotonic() >= self.next_look:
+            self.next_look = time.monotonic() + self.LOOK_SEC
+            ports = udp_ports(self.PROGRAMS)
+            if ports - self.ports:
+                self.sent = {}                  # it was (re)started: send them all
+            self.ports = ports
+        if not self.ports:
+            return
+        for call in [c for c in self.sent if c not in needed]:
+            self._send(call, None)
+            del self.sent[call]
+        for call, kind in needed.items():
+            if self.sent.get(call) != kind:
+                self._send(call, self.colors[kind])
+                self.sent[call] = kind
+
+
+def udp_ports(programs):
+    """{(address, port)} of the UDP sockets held by programs whose .exe name begins
+    with one of these."""
+    if os.name != "nt":
+        return set()
+    from ctypes import wintypes
+    table = ctypes.windll.iphlpapi.GetExtendedUdpTable
+    table.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                      wintypes.ULONG, ctypes.c_int, wintypes.ULONG]
+    size, buf = wintypes.DWORD(0), None
+    for _ in range(5):                          # the table can grow between calls
+        code = table(buf, ctypes.byref(size), False, socket.AF_INET, 1, 0)
+        if code != 122:                         # 122: buffer too small
+            break
+        buf = ctypes.create_string_buffer(size.value)
+    if code or buf is None:
+        return set()
+    names, found = {}, set()
+    for i in range(struct.unpack_from("<I", buf.raw)[0]):
+        ip, port, pid = struct.unpack_from("<4sII", buf.raw, 4 + 12 * i)
+        if pid not in names:
+            names[pid] = _exe_name(pid)
+        if names[pid].startswith(tuple(programs)):
+            address = socket.inet_ntoa(ip)
+            found.add(("127.0.0.1" if address == "0.0.0.0" else address,
+                       socket.ntohs(port & 0xffff)))
+    return found
+
+
+def _exe_name(pid):
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not k.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return ""
+        return os.path.basename(path.value).lower()
+    finally:
+        k.CloseHandle(handle)
 
 
 def spoken(r, say_call=False):

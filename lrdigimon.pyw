@@ -6,7 +6,7 @@ Double-click to run, or "python lrdigimon.pyw" to see any errors.
 Keep lrdigimon_engine.py in the same folder. Settings are saved beside this file in
 lrdigimon_settings.json.
 """
-import collections, datetime as dt, json, os, queue, sys, threading, time, tkinter as tk
+import collections, datetime as dt, json, os, queue, re, sys, threading, time, tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
@@ -16,18 +16,22 @@ import lrdigimon_engine as engine
 SETTINGS = os.path.join(engine.HOME, "lrdigimon_settings.json")
 DEFAULTS = {"program": "", "folder": "", "mycall": "",
             "logger": engine.LOGGER, "logs": {"Logger32": engine.LOGGER32},
-            "voice": True, "beep": True, "say_call": False, "on_top": False,
+            "voice": True, "voice_name": "", "beep": True, "say_call": False, "on_top": False,
             "alerts": dict(engine.ALERT_ON), "min_decodes": engine.MIN_DECODES,
-            "repeat_min": engine.REPEAT_MIN, "view": "Relevant", "geometry": ""}
+            "repeat_min": engine.REPEAT_MIN, "show": "All stations", "paint": True,
+            "block_na": False, "geometry": ""}
 ALERT_LABELS = {"ENTITY": "New DXCC", "DIGITAL": "New digital", "BAND": "New band",
                 "CONFIRM": "Unconfirmed", "DIGBAND": "Digital band",
                 "YEAR": "New this year", "GRID": "6m grid"}
-VIEWS = ["Relevant", "Needed", "CQ calls", "Everything"]
+VIEWS = ["All stations", "Relevant", "Needed", "CQ calls"]
 CUSTOM = "Other folder..."
+DEFAULT_VOICE = "Windows default"
 LOG_TYPES = {"Log4OM": [("Log4OM logbook", "*.SQLite *.sqlite *.db"), ("All files", "*")],
              "N3FJP": [("N3FJP log", "*.mdb"), ("All files", "*")],
              "ADIF": [("ADIF log", "*.adi *.adif"), ("All files", "*")]}
 CATCH_UP_MIN = 30           # on starting, show what was decoded this recently
+NORTH_AMERICA = {291, 1}    # USA and Canada; Alaska and Hawaii are separate DXCC
+PAINT_MIN = 30              # color a needed call for this long after it was heard
 STALE_MIN = 10              # dim a needed station not heard for this long
 KEEP_DECODES = 3000
 
@@ -65,13 +69,18 @@ def load_settings():
 class Worker(threading.Thread):
     """Reads the log and the decodes; reports to the window through a queue."""
 
-    def __init__(self, logger, path, folder, out):
+    def __init__(self, logger, path, folder, out, paint, block_na):
         super().__init__(daemon=True)
         self.logger, self.path = logger, path
         self.folder, self.out = folder, out
         self.recheck = threading.Event()    # alert choices changed
         self.stopping = threading.Event()
         self.ignored = set()
+        self.paint, self.block_na = paint, block_na
+
+    def blocked(self, call, band, ent):
+        return call in self.ignored or (
+            self.block_na and band != "6m" and ent in NORTH_AMERICA)
 
     def send(self, kind, data=None):
         if not self.stopping.is_set():
@@ -89,7 +98,14 @@ class Worker(threading.Thread):
         except Exception as e:
             return self.send("fatal", f"Couldn't read the {self.logger} log.\n\n{e}")
         self.send_log(log)
-        watch, heard, tail = engine.Watcher(log, cty), {}, None
+        painter = engine.Painter(TAGS)
+        try:
+            self.watch(log, engine.Watcher(log, cty), painter)
+        finally:
+            painter.show({})                # leave no colors behind
+
+    def watch(self, log, watch, painter):
+        heard, tail = {}, None
         while not self.stopping.is_set():
             try:
                 if tail is None:
@@ -108,7 +124,7 @@ class Worker(threading.Thread):
                         self.recheck.set()
                     batch = [watch.decode(*d) for d in tail.read()]
                 for r in batch:
-                    if r["call"] in self.ignored:
+                    if self.blocked(r["call"], r["band"], r["ent"]):
                         r["needs"], r["alert"] = {}, False
                     if not r["call"] or not r["band"]:
                         continue
@@ -123,7 +139,7 @@ class Worker(threading.Thread):
                 if self.recheck.is_set():
                     self.recheck.clear()
                     for key, r in heard.items():
-                        needs = {} if key[0] in self.ignored else watch.needs(*key)
+                        needs = {} if self.blocked(*key, r["ent"]) else watch.needs(*key)
                         heard[key] = {**r, "needs": needs, "alert": False}
                     changed = True
                 else:
@@ -134,6 +150,11 @@ class Worker(threading.Thread):
                 if batch:
                     self.send("decodes", batch)
                 self.send("tick", (tail.path, tail.band))
+                recent = utcnow() - dt.timedelta(minutes=PAINT_MIN)
+                painter.show({call: next(iter(r["needs"]))
+                              for (call, band), r in heard.items()
+                              if r["needs"] and band == tail.band and r["when"] > recent}
+                             if self.paint else {})
             except OSError as e:
                 self.send("status", f"Will retry: {e}")
             except Exception as e:
@@ -159,6 +180,8 @@ class App(tk.Tk):
         self.apply_engine()
         self.build()
         self.start_worker()
+        threading.Thread(daemon=True, target=lambda: self.queue.put(
+            (None, "voices", engine.Voice.names()))).start()
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.after(100, self.pump)
         self.after(1000, self.clock)
@@ -239,7 +262,8 @@ class App(tk.Tk):
     def build(self):
         c, pad = self.cfg, self.px(8)
         self.vars = {k: tk.BooleanVar(self, c[k])
-                     for k in ("voice", "beep", "say_call", "on_top")}
+                     for k in ("voice", "beep", "say_call", "on_top", "paint",
+                                "block_na")}
 
         row = ttk.Frame(self, padding=(pad, pad, pad, 0))
         row.pack(fill="x")
@@ -272,7 +296,16 @@ class App(tk.Tk):
                           ("say_call", "Say callsign")):
             ttk.Checkbutton(row, text=text, variable=self.vars[key],
                             command=self.toggles).pack(side="left", padx=(0, pad))
+            if key == "voice":
+                self.voices = {DEFAULT_VOICE: ""}       # the rest arrive shortly
+                self.voice_box = ttk.Combobox(row, state="readonly", width=15,
+                                              values=[DEFAULT_VOICE])
+                self.voice_box.set(self.short(c["voice_name"]) or DEFAULT_VOICE)
+                self.voice_box.pack(side="left", padx=(0, pad * 2))
+                self.voice_box.bind("<<ComboboxSelected>>", self.pick_voice)
         ttk.Button(row, text="Test sound", command=self.test_sound).pack(side="left")
+        ttk.Checkbutton(row, text="Color calls in WSJT-X", variable=self.vars["paint"],
+                        command=self.toggles).pack(side="left", padx=(pad * 2, 0))
         sound_row = row
 
         row = ttk.Frame(self, padding=(pad, pad, pad, pad))
@@ -283,6 +316,9 @@ class App(tk.Tk):
             v = self.alert_vars[key] = tk.BooleanVar(self, c["alerts"][key])
             ttk.Checkbutton(row, text=text, variable=v, command=self.alert_choices
                             ).pack(side="left", padx=(0, pad))
+        ttk.Checkbutton(row, text="Block US/Canada (except 6m)",
+                        variable=self.vars["block_na"], command=self.block
+                        ).pack(side="right")
         row = sound_row
         self.spins = {}
         for key, text, lo, hi in (("repeat_min", "Repeat (min)", 1, 240),
@@ -329,7 +365,7 @@ class App(tk.Tk):
         bar.pack(fill="x", pady=(0, self.px(4)))
         ttk.Label(bar, text="Decodes", style="Head.TLabel").pack(side="left")
         self.view = ttk.Combobox(bar, state="readonly", values=VIEWS, width=12)
-        self.view.set(c["view"] if c["view"] in VIEWS else VIEWS[0])
+        self.view.set(c["show"] if c["show"] in VIEWS else VIEWS[0])
         self.view.pack(side="left", padx=pad)
         self.view.bind("<<ComboboxSelected>>", self.change_view)
         self.view_hint = ttk.Label(bar, style="Dim.TLabel")
@@ -371,7 +407,7 @@ class App(tk.Tk):
         self.hint()
         self.show_needed()
         self.attributes("-topmost", c["on_top"])
-        self.minsize(self.px(860), self.px(480))
+        self.minsize(self.px(1120), self.px(480))
         self.geometry(c["geometry"] or f"{self.px(1180)}x{self.px(740)}")
 
     # -------------------------------------------------------------- settings
@@ -453,7 +489,15 @@ class App(tk.Tk):
         if not self.cfg["voice"] and self.voice:
             self.voice.stop()               # cut off mid-sentence
             self.voice = None
+        if self.worker:
+            self.worker.paint = self.cfg["paint"]
+            self.worker.block_na = self.cfg["block_na"]
         self.save()
+
+    def block(self):
+        self.toggles()
+        self.worker.recheck.set()
+        self.refill()
 
     def alert_choices(self):
         self.cfg["alerts"] = {k: v.get() for k, v in self.alert_vars.items()}
@@ -487,6 +531,7 @@ class App(tk.Tk):
         ignored = set()
         if self.worker:
             self.worker.stopping.set()
+            self.worker.join(2)             # lets it take its colors back
             ignored = self.worker.ignored
         self.path = self.band = self.last_decode = None
         self.problem = "Reading log..."
@@ -495,7 +540,7 @@ class App(tk.Tk):
         self.show_needed()
         kind = self.cfg["logger"]
         self.worker = Worker(kind, self.cfg["logs"].get(kind, ""), self.cfg["folder"],
-                             self.queue)
+                             self.queue, self.cfg["paint"], self.cfg["block_na"])
         self.worker.ignored = ignored
         self.worker.start()
 
@@ -503,7 +548,9 @@ class App(tk.Tk):
         try:
             while True:
                 sender, kind, data = self.queue.get_nowait()
-                if sender is self.worker:
+                if kind == "voices":
+                    self.got_voices(data)
+                elif sender is self.worker:
                     self.handle(kind, data)
         except queue.Empty:
             pass
@@ -540,9 +587,26 @@ class App(tk.Tk):
             engine.beep()
         if self.cfg["voice"]:
             if not (self.voice and self.voice.say(text)):
-                self.voice = engine.Voice()         # first use, or it had stopped
+                self.voice = engine.Voice(self.cfg["voice_name"])         # first use, or it had stopped
                 if not self.voice.say(text):
                     self.problem = "Windows speech didn't start"
+
+    @staticmethod
+    def short(name):
+        return re.sub(r"^Microsoft | Desktop$", "", name)
+
+    def got_voices(self, names):
+        self.voices = {DEFAULT_VOICE: "", **{self.short(n): n for n in names}}
+        self.voice_box["values"] = list(self.voices)
+
+    def pick_voice(self, _=None):
+        self.cfg["voice_name"] = self.voices.get(self.voice_box.get(), "")
+        self.save()
+        if self.voice:
+            self.voice.stop()
+            self.voice = None
+        if self.cfg["voice"]:
+            self.test_sound()                   # hear it straight away
 
     def test_sound(self):
         self.announce("Test alert. Armenia, " +
@@ -576,7 +640,10 @@ class App(tk.Tk):
 
     def wanted(self, r):
         view = self.view.get()
-        if view == "Everything":
+        if (self.cfg["block_na"] and r["ent"] in NORTH_AMERICA and r["band"] != "6m"
+                and not self.for_me(r)):        # but never hide someone calling you
+            return False
+        if view == "All stations":
             return True
         if view == "CQ calls":
             return r["cq"]
@@ -620,7 +687,7 @@ class App(tk.Tk):
             self.dec_table.see(rows[-1])
 
     def change_view(self, _=None):
-        self.cfg["view"] = self.view.get()
+        self.cfg["show"] = self.view.get()
         self.hint()
         self.refill()
         self.save()
@@ -629,7 +696,7 @@ class App(tk.Tk):
         self.view_hint["text"] = {
             "Relevant": "needed stations, anyone calling you, and DX calling CQ",
             "Needed": "only stations you need", "CQ calls": "everyone calling CQ",
-            "Everything": "every decode"}[self.view.get()]
+            "All stations": "everyone heard, calling CQ or not"}[self.view.get()]
 
     def clear(self):
         self.decodes.clear()
@@ -733,6 +800,7 @@ class App(tk.Tk):
         self.save()
         if self.worker:
             self.worker.stopping.set()
+            self.worker.join(2)
         if self.voice:
             self.voice.stop()
         self.destroy()
