@@ -634,13 +634,13 @@ $c.Close()
             call, band, mode, date, dxcc, grid, rcvd, by = v
             r = {"CALL": call, "BAND": band, "MODE": mode, "DXCC": dxcc,
                  "GRIDSQUARE": grid, "QSO_DATE": re.sub(r"\D", "", date)[:8]}
-            # Confirmed by: C card, L LoTW. E, Q and B don't count for DXCC.
+            # Confirmed by: C card, L LoTW. E, Q and B don't count for DXCC. N3FJP often
+            # leaves "QSL received" at N for a LoTW confirmation, so go by the letters.
             by = by.strip().upper()
-            if rcvd.strip().upper() == "Y":
-                if "L" in by:
-                    r["LOTW_QSL_RCVD"] = "Y"
-                if "C" in by or not by:
-                    r["QSL_RCVD"] = "Y"
+            if "L" in by:
+                r["LOTW_QSL_RCVD"] = "Y"
+            if "C" in by or (not by and rcvd.strip().upper() == "Y"):
+                r["QSL_RCVD"] = "Y"
             out.append(r)
         return out
 
