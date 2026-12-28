@@ -6,15 +6,14 @@ Double-click to run, or "python lrdigimon.pyw" to see any errors.
 Keep lrdigimon_engine.py in the same folder. Settings are saved beside this file in
 lrdigimon_settings.json.
 """
-import collections, datetime as dt, json, os, queue, threading, time, tkinter as tk
+import collections, datetime as dt, json, os, queue, sys, threading, time, tkinter as tk
 import tkinter.font as tkfont
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import lrdigimon_engine as engine
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS = os.path.join(HERE, "lrdigimon_settings.json")
+SETTINGS = os.path.join(engine.HOME, "lrdigimon_settings.json")
 DEFAULTS = {"program": "", "folder": "", "mycall": "",
             "logger": engine.LOGGER, "logs": {"Logger32": engine.LOGGER32},
             "voice": True, "beep": True, "say_call": False, "on_top": False,
@@ -148,7 +147,7 @@ class Worker(threading.Thread):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("LRDigiMon")
+        self.title(f"LRDigiMon {engine.__version__}")
         self.cfg = load_settings()
         self.scale = max(1.0, self.winfo_fpixels("1i") / 96)
         self.style_up()
@@ -721,7 +720,7 @@ class App(tk.Tk):
         self.status["text"] = "   |   ".join(parts)
 
     def clock(self):
-        self.title(f"LRDigiMon  {utcnow():%H:%M:%S}z")
+        self.title(f"LRDigiMon {engine.__version__}   {utcnow():%H:%M:%S}z")
         if int(time.time()) % 5 == 0:
             self.show_status()
         if int(time.time()) % 30 == 0:
@@ -746,4 +745,8 @@ if __name__ == "__main__":
             ctypes.windll.shcore.SetProcessDpiAwareness(1)      # sharp text
         except (AttributeError, OSError):
             pass
-    App().mainloop()
+    app = App()
+    if "--smoke-test" in sys.argv:      # used by the build: open, save settings, quit
+        messagebox.showerror = lambda *a, **k: None
+        app.after(4000, app.close)
+    app.mainloop()

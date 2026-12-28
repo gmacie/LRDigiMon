@@ -22,13 +22,19 @@ import argparse, datetime as dt, glob, json, os, pathlib, re
 import shutil, sqlite3, struct, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
+__version__ = "0.1.1"
+
+# The app's own folder, where its settings and log copy live. In the packaged
+# .exe, __file__ is a temporary folder, so use the .exe's location instead.
+HOME = os.path.dirname(os.path.abspath(
+    sys.executable if getattr(sys, "frozen", False) else __file__))
+
 # ------------------------------------------------------------------ settings
 LOGGER     = "Logger32"              # Logger32, Log4OM, N3FJP or ADIF
 LOG_PATH   = r"C:\Logger32"          # folder for Logger32, file for the others
 LOGGER32   = r"C:\Logger32"
 LOGBOOK    = "Logbook32"             # logbook name
-COPY       = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "lrdigimon_log.json")    # this script's copy of the log
+COPY       = os.path.join(HOME, "lrdigimon_log.json")    # this script's copy of the log
 EXPORTS    = r"reports\*_all_*.adi"     # used only until the database is read once
 LOCAL      = os.environ.get("LOCALAPPDATA", "")
 
@@ -202,7 +208,7 @@ class CtyDat(Countries):
 
 def load_countries(logger32=LOGGER32):
     """Logger32's cty.xml if there is one, otherwise the newest cty.dat around."""
-    here = os.path.dirname(os.path.abspath(__file__))
+    here = HOME
     for folder in (logger32, here):
         try:
             return Countries(os.path.join(folder, "cty.xml"))

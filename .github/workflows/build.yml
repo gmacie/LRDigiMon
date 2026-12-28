@@ -1,0 +1,66 @@
+name: Build
+
+# Every push to main is tested and built. A version tag (v0.1.1) also puts
+# LRDigiMon.exe on that release, creating the release if there isn't one.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Tag matches the version in the code
+        if: github.ref_type == 'tag'
+        run: |
+          $v = python -c "import lrdigimon_engine as e; print(e.__version__)"
+          if ("v$v" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag is $env:GITHUB_REF_NAME but __version__ is $v"
+          }
+
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Build
+        run: |
+          pip install pyinstaller==6.22.3
+          pyinstaller --onefile --windowed --name LRDigiMon lrdigimon.pyw
+
+      - name: The .exe opens and saves its settings beside itself
+        timeout-minutes: 3
+        run: |
+          mkdir try | Out-Null
+          Copy-Item dist/LRDigiMon.exe try
+          $p = Start-Process try/LRDigiMon.exe "--smoke-test" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode)" }
+          if (-not (Test-Path try/lrdigimon_settings.json)) { throw "No settings saved" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LRDigiMon
+          path: dist/LRDigiMon.exe
+
+      - name: Add to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:GITHUB_REF_NAME --verify-tag --prerelease --generate-notes --title "LRDigiMon $env:GITHUB_REF_NAME"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          gh release upload $env:GITHUB_REF_NAME dist/LRDigiMon.exe --clobber
+          exit $LASTEXITCODE

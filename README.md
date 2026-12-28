@@ -27,12 +27,17 @@ LoTW and paper cards count as confirmed. eQSL doesn't, because it doesn't count 
 
 ## Install
 
+**The easy way:** download `LRDigiMon.exe` from the [latest release](https://github.com/gmacie/LRDigiMon/releases), put it in a folder of its own, and run it. You don't need Python. The program isn't code-signed, so Windows may say "Windows protected your PC". If so, click **More info**, then **Run anyway**.
+
+**From source:**
+
 1. Install [Python](https://www.python.org/downloads/) 3.9 or newer on Windows. No extra packages are needed.
 2. Download this repository and keep `lrdigimon.pyw` and `lrdigimon_engine.py` in the same folder.
 3. Double-click `lrdigimon.pyw`.
-4. Choose your program and logger, and enter your callsign.
 
-If you don't use Logger32, LRDigiMon needs a `cty.dat` country file. It looks in the JTDX and WSJT-X data folders. If there isn't one, get it from [country-files.com](https://www.country-files.com/) and put it beside `lrdigimon.pyw`.
+Either way, start by choosing your program and logger, and entering your callsign.
+
+If you don't use Logger32, LRDigiMon needs a `cty.dat` country file. It looks in the JTDX and WSJT-X data folders. If there isn't one, get it from [country-files.com](https://www.country-files.com/) and put it in the same folder as LRDigiMon.
 
 **Logger32 users:** Logger32 locks its database while it's open. Close it once with LRDigiMon running, and LRDigiMon saves a copy to use alongside Logger32's audit trail.
 
@@ -43,3 +48,7 @@ If you don't use Logger32, LRDigiMon needs a `cty.dat` country file. It looks in
 - **No voice:** click **Test sound**, or run `python lrdigimon_engine.py --test`.
 
 Settings and the log copy are stored in LRDigiMon's own folder.
+
+## License
+
+[MIT](LICENSE)

@@ -21,3 +21,8 @@ __pycache__/
 # Country files are downloaded, not part of this project
 cty.dat
 cty.xml
+
+# Builds
+build/
+dist/
+*.spec
