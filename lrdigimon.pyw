@@ -3,8 +3,8 @@
 lrdigimon.pyw - window for lrdigimon_engine.py
 
 Double-click to run, or "python lrdigimon.pyw" to see any errors.
-Keep lrdigimon_engine.py in the same folder. Settings are saved beside this file in
-lrdigimon_settings.json.
+Keep lrdigimon_engine.py and lrdigimon_notify.py in the same folder. Settings are
+saved beside this file in lrdigimon_settings.json.
 """
 import collections, datetime as dt, json, os, queue, re, sys, threading, time, tkinter as tk
 import tkinter.font as tkfont
@@ -12,6 +12,7 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import lrdigimon_engine as engine
+import lrdigimon_notify as notify
 
 SETTINGS = os.path.join(engine.HOME, "lrdigimon_settings.json")
 DEFAULTS = {"program": "", "folder": "", "mycall": "",
@@ -19,7 +20,9 @@ DEFAULTS = {"program": "", "folder": "", "mycall": "",
             "voice": True, "voice_name": "", "beep": True, "say_call": False, "on_top": False,
             "alerts": dict(engine.ALERT_ON), "min_decodes": engine.MIN_DECODES,
             "repeat_min": engine.REPEAT_MIN, "show": "All stations", "paint": True,
-            "block_na": False, "geometry": ""}
+            "block_na": False, "phone_on": False, "phone_token": "", "phone_chat": "",
+            "phone_repeat": 30, "phone_kinds": ["ENTITY", "DIGITAL", "BAND"],
+            "geometry": ""}
 ALERT_LABELS = {"ENTITY": "New DXCC", "DIGITAL": "New digital", "BAND": "New band",
                 "CONFIRM": "Unconfirmed", "DIGBAND": "Digital band",
                 "YEAR": "New this year", "GRID": "6m grid"}
@@ -59,6 +62,7 @@ def load_settings():
             s["logs"]["Logger32"] = saved["logger32"]
         s["logs"].update({k: v for k, v in saved.get("logs", {}).items()
                           if k in engine.LOGGERS and isinstance(v, str)})
+        s["phone_kinds"] = [k for k in s["phone_kinds"] if k in ALERT_LABELS]
         if s["logger"] not in engine.LOGGERS:
             s["logger"] = "Logger32"
     except (OSError, ValueError, AttributeError):
@@ -177,6 +181,7 @@ class App(tk.Tk):
         self.needed, self.cty, self.log = {}, None, None
         self.last_decode = self.path = self.band = self.home = None
         self.problem = ""
+        self.notifier = notify.Notifier(lambda: self.cfg)
         self.apply_engine()
         self.build()
         self.start_worker()
@@ -401,6 +406,8 @@ class App(tk.Tk):
                                          ("state", "Status", 300, "w")], 20)
         self.n_table.box.pack(fill="both", expand=True)
 
+        self.build_phone(tabs)
+
         for t in (self.need_table, self.dec_table):
             t.bind("<Double-1>", self.copy_call)
             t.bind("<Button-3>", self.menu)
@@ -409,6 +416,135 @@ class App(tk.Tk):
         self.attributes("-topmost", c["on_top"])
         self.minsize(self.px(1120), self.px(480))
         self.geometry(c["geometry"] or f"{self.px(1180)}x{self.px(740)}")
+
+    # ----------------------------------------------------------------- phone
+    def build_phone(self, tabs):
+        c, pad = self.cfg, self.px(8)
+        page = ttk.Frame(tabs, padding=(pad * 2, pad * 2))
+        tabs.add(page, text="Phone")
+
+        def line(gap=pad):
+            row = ttk.Frame(page)
+            row.pack(fill="x", pady=(0, gap))
+            return row
+
+        def words(text, style="Dim.TLabel"):
+            ttk.Label(page, text=text, style=style, justify="left").pack(
+                anchor="w", pady=(0, pad))
+
+        words("Send alerts to your phone with Telegram", "Head.TLabel")
+        words("Free, on Android and iPhone, through your own Telegram bot. LRDigiMon has "
+              "to be running. If you made a bot for LRspots, the same one works here.")
+        words("1.  In Telegram, open BotFather, send /newbot, then pick a name and a "
+              "username ending in \"bot\".\n     It replies with your bot's token. "
+              "Paste it here.\n"
+              "2.  Open your new bot (BotFather sends you its link) and press Start.\n"
+              "3.  Press Find my chat ID, then Send test. Then turn on Send to Telegram.")
+
+        self.phone = {"phone_on": tk.BooleanVar(self, c["phone_on"]),
+                      "phone_token": tk.StringVar(self, c["phone_token"]),
+                      "phone_chat": tk.StringVar(self, c["phone_chat"])}
+        row = line()
+        ttk.Checkbutton(row, text="Send to Telegram", variable=self.phone["phone_on"]
+                        ).pack(side="left", padx=(0, pad * 2))
+        ttk.Button(row, text="Open BotFather",
+                   command=lambda: webbrowser.open(notify.BOTFATHER)).pack(side="left")
+        row = line()
+        ttk.Label(row, text="Bot token", width=11).pack(side="left")
+        token = ttk.Entry(row, width=52, show="\u2022", textvariable=self.phone["phone_token"])
+        token.pack(side="left", padx=(0, pad))
+        show = tk.BooleanVar(self, False)
+        ttk.Checkbutton(row, text="Show", variable=show, command=lambda: token.configure(
+            show="" if show.get() else "\u2022")).pack(side="left")
+        page.show = show                    # tkinter forgets variables nothing holds
+        row = line()
+        ttk.Label(row, text="Chat ID", width=11).pack(side="left")
+        ttk.Entry(row, width=18, textvariable=self.phone["phone_chat"]).pack(
+            side="left", padx=(0, pad))
+        self.phone_buttons = [
+            ttk.Button(row, text="Find my chat ID", command=lambda: self.phone_job("find")),
+            ttk.Button(row, text="Send test", command=lambda: self.phone_job("test"))]
+        for b in self.phone_buttons:
+            b.pack(side="left", padx=(0, pad))
+        self.phone_note = ttk.Label(page)
+        self.phone_note.pack(anchor="w", pady=(0, pad * 2))
+
+        words("What to send", "Head.TLabel")
+        row = line()
+        self.phone_kinds = {}
+        for key, text in ALERT_LABELS.items():
+            v = self.phone_kinds[key] = tk.BooleanVar(self, key in c["phone_kinds"])
+            ttk.Checkbutton(row, text=text, variable=v, command=self.phone_changed).pack(
+                side="left", padx=(0, pad))
+        words("An alert type has to be ticked at the top of the window as well.")
+        row = line()
+        ttk.Label(row, text="Send the same station on the same band at most every"
+                  ).pack(side="left")
+        self.phone_repeat = ttk.Spinbox(row, from_=1, to=1440, width=5,
+                                        command=self.phone_changed)
+        self.phone_repeat.set(c["phone_repeat"])
+        self.phone_repeat.pack(side="left", padx=self.px(6))
+        for event in ("<FocusOut>", "<Return>"):
+            self.phone_repeat.bind(event, lambda e: self.phone_changed())
+        ttk.Label(row, text="minutes").pack(side="left")
+        words("Changes are saved as you make them. The token is kept in "
+              "lrdigimon_settings.json, so don't share that file.")
+        for v in self.phone.values():
+            v.trace_add("write", lambda *a: self.phone_changed())
+
+    def phone_changed(self):
+        for key, v in self.phone.items():
+            value = v.get()
+            self.cfg[key] = value.strip() if isinstance(value, str) else value
+        self.cfg["phone_kinds"] = [k for k, v in self.phone_kinds.items() if v.get()]
+        try:
+            self.cfg["phone_repeat"] = min(1440, max(1, int(self.phone_repeat.get())))
+        except ValueError:
+            self.phone_repeat.set(self.cfg["phone_repeat"])
+        self.notifier.last_error = ""
+        self.save()
+
+    def phone_say(self, text, ok=True):
+        self.phone_note.configure(text=text, foreground=TAGS["BAND" if ok else "ENTITY"])
+
+    def phone_job(self, job):
+        """Talk to Telegram without freezing the window."""
+        token, chat = self.cfg["phone_token"], self.cfg["phone_chat"]
+        if not token:
+            return self.phone_say("Paste your bot's token first. BotFather sends it.", False)
+        if job == "test" and not chat:
+            return self.phone_say("Press Find my chat ID first.", False)
+        self.phone_say("Looking..." if job == "find" else "Sending...")
+        for b in self.phone_buttons:
+            b.state(["disabled"])
+
+        def work():
+            try:
+                if job == "find":
+                    result = notify.find_chat_id(token)
+                else:
+                    result = notify.send(token, chat, "LRDigiMon test",
+                                         "If you can read this, alerts will reach this phone. 73")
+                self.queue.put((None, "phone", (job, result, "")))
+            except Exception as e:
+                why = str(e) if isinstance(e, notify.TelegramError) else type(e).__name__
+                self.queue.put((None, "phone", (job, None, why)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def phone_done(self, job, result, error):
+        for b in self.phone_buttons:
+            b.state(["!disabled"])
+        if error:
+            self.phone_say(("Couldn't find it: " if job == "find" else "Couldn't send: ")
+                           + error, False)
+        elif job == "find":
+            chat, who = result
+            self.phone["phone_chat"].set(chat)
+            self.phone_say(f"Found your chat{' with ' + who if who else ''}. "
+                           "Now press Send test.")
+        else:
+            self.phone_say("Sent. Check your phone." + (
+                "" if self.cfg["phone_on"] else " Then turn on Send to Telegram."))
 
     # -------------------------------------------------------------- settings
     def choose_first_program(self):
@@ -550,6 +686,8 @@ class App(tk.Tk):
                 sender, kind, data = self.queue.get_nowait()
                 if kind == "voices":
                     self.got_voices(data)
+                elif kind == "phone":
+                    self.phone_done(*data)
                 elif sender is self.worker:
                     self.handle(kind, data)
         except queue.Empty:
@@ -562,6 +700,7 @@ class App(tk.Tk):
             self.add_decodes(data)
             for r in data:
                 if r["alert"]:
+                    self.notifier.on_alert(r)
                     self.announce(engine.spoken(r, self.cfg["say_call"]))
         elif kind == "needed":
             self.needed = data
@@ -784,6 +923,9 @@ class App(tk.Tk):
                 parts.append(f"no decodes in the last {CATCH_UP_MIN} min")
         if self.log:
             parts.append(f"{self.log[0]:,} QSOs from {self.log[1]}")
+        if self.cfg["phone_on"]:
+            error = self.notifier.last_error
+            parts.append("Phone: " + (error or "on"))
         self.status["text"] = "   |   ".join(parts)
 
     def clock(self):

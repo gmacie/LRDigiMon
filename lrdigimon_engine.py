@@ -4,7 +4,8 @@ lrdigimon_engine.py - FT8/FT4 "needed" alerts from your log + JTDX / WSJT-X
 
 Watches the ALL.TXT decode log and speaks up when a station you still need is
 decoded. Read-only: it never writes to your logger's, JTDX's or WSJT-X's files.
-The window version can also color needed calls in WSJT-X, on this PC only.
+The window version can also color needed calls in WSJT-X, on this PC, and send
+alerts to your phone if you set that up.
 
 Logs: Logger32, Log4OM 2 (SQLite), N3FJP (ACLog), or any ADIF file.
 
@@ -22,7 +23,7 @@ import argparse, ctypes, datetime as dt, glob, json, os, pathlib, re
 import shutil, socket, sqlite3, struct, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 # The app's own folder, where its settings and log copy live. In the packaged
 # .exe, __file__ is a temporary folder, so use the .exe's location instead.

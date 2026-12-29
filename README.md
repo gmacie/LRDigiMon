@@ -2,7 +2,7 @@
 
 Watches your FT8/FT4 decodes and tells you, out loud, when a station you still need shows up.
 
-LRDigiMon reads your log and the `ALL.TXT` file your digital program writes. It never changes either one, and it sends nothing off your PC.
+LRDigiMon reads your log and the `ALL.TXT` file your digital program writes. It never changes either one, and it sends nothing off your PC unless you turn on phone alerts.
 
 ## Works with
 
@@ -31,6 +31,12 @@ With **Color calls in WSJT-X** on, stations you need are colored in WSJT-X itsel
 
 This works with WSJT-X, WSJT-X Improved, WS and JTDX Improved. Other versions of JTDX may not support it, and nothing changes there if so.
 
+## Alerts on your phone
+
+The **Phone** tab sends alerts to Telegram on Android or iPhone, through your own free bot. The page walks you through it: make a bot with BotFather, press **Start** on it, then **Find my chat ID** and **Send test**. You choose which kinds of alert go to the phone and how often a station can repeat.
+
+If you already have a bot for [LRspots](https://github.com/gmacie/n4lr-dx-client), you can use the same one. The bot's token is kept in `lrdigimon_settings.json`, so don't share that file.
+
 ## Install
 
 **The easy way:** download `LRDigiMon.exe` from the [latest release](https://github.com/gmacie/LRDigiMon/releases), put it in a folder of its own, and run it. You don't need Python. The program isn't code-signed, so Windows may say "Windows protected your PC". If so, click **More info**, then **Run anyway**.
@@ -38,7 +44,7 @@ This works with WSJT-X, WSJT-X Improved, WS and JTDX Improved. Other versions of
 **From source:**
 
 1. Install [Python](https://www.python.org/downloads/) 3.9 or newer on Windows. No extra packages are needed.
-2. Download this repository and keep `lrdigimon.pyw` and `lrdigimon_engine.py` in the same folder.
+2. Download this repository and keep `lrdigimon.pyw`, `lrdigimon_engine.py` and `lrdigimon_notify.py` in the same folder.
 3. Double-click `lrdigimon.pyw`.
 
 Either way, start by choosing your program and logger, and entering your callsign.
